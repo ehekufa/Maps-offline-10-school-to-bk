@@ -12,10 +12,13 @@ import android.graphics.Color
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.os.Looper
 import android.preference.PreferenceManager
 import android.view.Gravity
+import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.TextView
 import org.osmdroid.config.Configuration
@@ -28,8 +31,9 @@ import java.io.File
 class MainActivity : Activity() {
     companion object {
         private const val PERMISSION_REQUEST = 41
-        private const val SCHOOL_LAT = 56.3595
-        private const val SCHOOL_LON = 44.0640
+        // Approximate center for the small-school branch at Makhálova 8 (the origin shown in the user's route screenshot).
+        private const val SCHOOL_LAT = 56.3358
+        private const val SCHOOL_LON = 44.1128
     }
 
     private lateinit var mapView: MapView
@@ -61,7 +65,7 @@ class MainActivity : Activity() {
         mapView.overlays.add(gpsOverlay)
 
         status = TextView(this).apply {
-            text = "Ожидание GPS · офлайн-карта Бора"
+            text = "Локальные тайлы карты не включены · маршрут открывается отдельно"
             textSize = 14f
             setTextColor(Color.rgb(35, 48, 47))
             setBackgroundColor(Color.argb(220, 255, 255, 255))
@@ -70,6 +74,13 @@ class MainActivity : Activity() {
         val root = FrameLayout(this)
         root.addView(mapView, FrameLayout.LayoutParams(-1, -1))
         root.addView(status, FrameLayout.LayoutParams(-1, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP))
+        val directions = Button(this).apply {
+            text = "Пеший маршрут до Burger King"
+            setOnClickListener { openWalkingRoute() }
+        }
+        val buttonParams = FrameLayout.LayoutParams(-1, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM)
+        buttonParams.setMargins(20, 16, 20, 24)
+        root.addView(directions, buttonParams)
         setContentView(root)
 
         if (hasLocationPermission()) startGps()
@@ -105,6 +116,21 @@ class MainActivity : Activity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == PERMISSION_REQUEST && grantResults.any { it == PackageManager.PERMISSION_GRANTED }) startGps()
         else status.text = "Разрешение GPS не выдано · карта доступна офлайн"
+    }
+
+    private fun openWalkingRoute() {
+        val destination = "Burger King, Интернациональная улица, 12, Бор, Нижегородская область"
+        val navigationUri = Uri.parse("google.navigation:q=${Uri.encode(destination)}&mode=w")
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, navigationUri))
+        } catch (_: Exception) {
+            val webUri = Uri.parse("https://www.google.com/maps/dir/?api=1&origin=My+Location&destination=${Uri.encode(destination)}&travelmode=walking")
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, webUri))
+            } catch (_: Exception) {
+                status.text = "Установите Google Maps или включите интернет для маршрута"
+            }
+        }
     }
 
     override fun onResume() {
