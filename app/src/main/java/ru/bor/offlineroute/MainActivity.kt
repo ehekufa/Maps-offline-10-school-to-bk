@@ -1,152 +1,159 @@
 package ru.bor.offlineroute
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Point
+import android.graphics.Color
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Bundle
-import android.widget.LinearLayout
-import android.widget.TextView
-import android.graphics.Color
-import android.view.Gravity
-import android.view.View
-import android.content.Context
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.Path
-import android.graphics.Typeface
 import android.os.Looper
-import android.widget.Toast
-import android.app.Activity
+import android.preference.PreferenceManager
+import android.view.Gravity
+import android.widget.FrameLayout
+import android.widget.TextView
+import org.osmdroid.config.Configuration
+import org.osmdroid.tileprovider.tilesource.TileSourceFactory
+import org.osmdroid.util.GeoPoint
+import org.osmdroid.views.MapView
+import org.osmdroid.views.overlay.Overlay
+import java.io.File
 
 class MainActivity : Activity() {
-    private lateinit var map: RouteView
+    companion object {
+        private const val PERMISSION_REQUEST = 41
+        private const val SCHOOL_LAT = 56.3595
+        private const val SCHOOL_LON = 44.0640
+    }
+
+    private lateinit var mapView: MapView
     private lateinit var status: TextView
-    private lateinit var manager: LocationManager
+    private lateinit var locationManager: LocationManager
+    private val gpsOverlay = HeadingOverlay()
     private var gpsListener: LocationListener? = null
-    private val permissionCode = 41
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        manager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.rgb(246, 248, 244))
+        locationManager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
+
+        val osmDirectory = File(filesDir, "osmdroid")
+        val tileDirectory = File(osmDirectory, "tiles")
+        osmDirectory.mkdirs()
+        tileDirectory.mkdirs()
+        Configuration.getInstance().load(this, PreferenceManager.getDefaultSharedPreferences(this))
+        Configuration.getInstance().osmdroidBasePath = osmDirectory
+        Configuration.getInstance().osmdroidTileCache = tileDirectory
+        Configuration.getInstance().userAgentValue = packageName
+
+        mapView = MapView(this).apply {
+            setTileSource(TileSourceFactory.MAPNIK)
+            setUseDataConnection(false) // Strictly offline: never request tiles from the network.
+            setMultiTouchControls(true)
         }
-        val title = TextView(this).apply {
-            text = "Бор · маршрут до Burger King"
-            textSize = 21f; setTextColor(Color.rgb(27, 45, 43)); typeface = Typeface.DEFAULT_BOLD
-            setPadding(20, 22, 16, 4)
-        }
+        mapView.controller.setZoom(17.5)
+        mapView.controller.setCenter(GeoPoint(SCHOOL_LAT, SCHOOL_LON))
+        mapView.overlays.add(gpsOverlay)
+
         status = TextView(this).apply {
-            text = "Ожидание GPS…"
-            textSize = 14f; setTextColor(Color.DKGRAY); setPadding(20, 4, 16, 12)
+            text = "Ожидание GPS · офлайн-карта Бора"
+            textSize = 14f
+            setTextColor(Color.rgb(35, 48, 47))
+            setBackgroundColor(Color.argb(220, 255, 255, 255))
+            setPadding(18, 12, 18, 12)
         }
-        map = RouteView(this)
-        root.addView(title)
-        root.addView(status)
-        root.addView(map, LinearLayout.LayoutParams(-1, 0, 1f))
+        val root = FrameLayout(this)
+        root.addView(mapView, FrameLayout.LayoutParams(-1, -1))
+        root.addView(status, FrameLayout.LayoutParams(-1, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP))
         setContentView(root)
-        if (hasLocationPermission()) startGps() else requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), permissionCode)
+
+        if (hasLocationPermission()) startGps()
+        else requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), PERMISSION_REQUEST)
     }
 
-    private fun hasLocationPermission() = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED || checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    private fun hasLocationPermission() =
+        checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
+    @Suppress("MissingPermission")
     private fun startGps() {
         if (!hasLocationPermission()) return
         val listener = LocationListener { location ->
-            val destination = Location("destination").apply {
-                latitude = RouteView.DEST_LAT
-                longitude = RouteView.DEST_LON
-            }
-            val bearingToDestination = location.bearingTo(destination)
-            map.setUserLocation(location.latitude, location.longitude, bearingToDestination)
+            gpsOverlay.update(location)
+            mapView.invalidate()
             val distance = FloatArray(1)
-            Location.distanceBetween(location.latitude, location.longitude, RouteView.DEST_LAT, RouteView.DEST_LON, distance)
-            val direction = when (((bearingToDestination + 22.5f + 360f) % 360f / 45f).toInt()) {
-                0 -> "север"; 1 -> "северо-восток"; 2 -> "восток"; 3 -> "юго-восток"
-                4 -> "юг"; 5 -> "юго-запад"; 6 -> "запад"; else -> "северо-запад"
-            }
-            status.text = "GPS активен · ${distance[0].toInt()} м · держите направление на $direction"
+            Location.distanceBetween(location.latitude, location.longitude, SCHOOL_LAT, SCHOOL_LON, distance)
+            status.text = "GPS активен · от школы №10 ${distance[0].toInt()} м"
         }
         gpsListener = listener
         try {
-            if (manager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1500L, 2f, listener, Looper.getMainLooper())
-                manager.getLastKnownLocation(LocationManager.GPS_PROVIDER)?.let { listener.onLocationChanged(it) }
-            } else status.text = "Включите GPS для отображения вашего положения"
-        } catch (_: SecurityException) { status.text = "Разрешите доступ к геопозиции" }
+            if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 1f, listener, Looper.getMainLooper())
+                locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER)?.let(listener::onLocationChanged)
+            } else status.text = "Включите GPS · карта работает офлайн"
+        } catch (_: SecurityException) {
+            status.text = "Разрешите доступ к геопозиции"
+        }
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == permissionCode && grantResults.any { it == PackageManager.PERMISSION_GRANTED }) startGps()
-        else status.text = "Без разрешения GPS треугольник не будет показан"
+        if (requestCode == PERMISSION_REQUEST && grantResults.any { it == PackageManager.PERMISSION_GRANTED }) startGps()
+        else status.text = "Разрешение GPS не выдано · карта доступна офлайн"
     }
 
-    override fun onDestroy() { super.onDestroy(); gpsListener?.let { manager.removeUpdates(it) } }
+    override fun onResume() {
+        super.onResume()
+        if (::mapView.isInitialized) mapView.onResume()
+    }
+
+    override fun onPause() {
+        if (::mapView.isInitialized) mapView.onPause()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        gpsListener?.let { locationManager.removeUpdates(it) }
+        if (::mapView.isInitialized) mapView.onDetach()
+        super.onDestroy()
+    }
 }
 
-private class RouteView(context: Context) : View(context) {
-    companion object {
-        // Approximate point coordinates for the two Bor addresses; update if verified GPS coordinates become available.
-        const val SCHOOL_LAT = 56.3576
-        const val SCHOOL_LON = 44.0640
-        const val DEST_LAT = 56.3591
-        const val DEST_LON = 44.0632
+private class HeadingOverlay : Overlay() {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(36, 112, 229); style = Paint.Style.FILL }
+    private val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE; style = Paint.Style.STROKE; strokeWidth = 4f
     }
-    private val linePaint = Paint(3).apply { color = Color.rgb(45, 130, 122); strokeWidth = 8f; style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
-    private val markerPaint = Paint(3)
-    private val textPaint = Paint(3).apply { color = Color.rgb(35, 48, 47); textSize = 35f; typeface = Typeface.DEFAULT_BOLD }
-    private val detailPaint = Paint(3).apply { color = Color.rgb(96, 107, 103); textSize = 26f }
-    private var userLat: Double? = null
-    private var userLon: Double? = null
+    private var point: GeoPoint? = null
     private var bearing = 0f
 
-    fun setUserLocation(lat: Double, lon: Double, heading: Float) { userLat = lat; userLon = lon; bearing = heading; postInvalidate() }
-
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        canvas.drawColor(Color.rgb(246, 248, 244))
-        val w = width.toFloat(); val h = height.toFloat()
-        // Minimal offline diagram. A fresh GPS fix moves the origin and redraws the route to the destination.
-        val lat = userLat
-        val lon = userLon
-        val points = mutableListOf(Pair(SCHOOL_LAT, SCHOOL_LON), Pair(DEST_LAT, DEST_LON))
-        if (lat != null && lon != null) points.add(Pair(lat, lon))
-        val minLat = points.minOf { it.first }; val maxLat = points.maxOf { it.first }
-        val minLon = points.minOf { it.second }; val maxLon = points.maxOf { it.second }
-        val latSpan = (maxLat - minLat).coerceAtLeast(0.0005)
-        val lonSpan = (maxLon - minLon).coerceAtLeast(0.0005)
-        val scale = minOf((w - 150f) / lonSpan.toFloat(), (h - 200f) / latSpan.toFloat())
-        fun xy(pointLat: Double, pointLon: Double): Pair<Float, Float> = Pair(
-            w / 2f + ((pointLon - (minLon + maxLon) / 2) * scale).toFloat(),
-            h / 2f - ((pointLat - (minLat + maxLat) / 2) * scale).toFloat()
-        )
-        val (sx, sy) = xy(SCHOOL_LAT, SCHOOL_LON)
-        val (ex, ey) = xy(DEST_LAT, DEST_LON)
-        val origin = if (lat != null && lon != null) xy(lat, lon) else Pair(sx, sy)
-        canvas.drawLine(origin.first, origin.second, ex, ey, linePaint)
-        drawPin(canvas, sx, sy, Color.rgb(239, 151, 47), "Школа №10", "Коммунистическая, 12", true)
-        drawPin(canvas, ex, ey, Color.rgb(41, 143, 101), "Burger King", "Интернациональная, 12", false)
-        if (lat != null && lon != null) {
-            val x = origin.first; val y = origin.second
-            canvas.save(); canvas.rotate(bearing, x, y)
-            val tri = Path().apply { moveTo(x, y-25); lineTo(x-17,y+16); lineTo(x+17,y+16); close() }
-            markerPaint.color = Color.rgb(35, 111, 229); canvas.drawPath(tri, markerPaint); canvas.restore()
-            detailPaint.color = Color.rgb(35,111,229); detailPaint.textAlign = Paint.Align.LEFT
-            canvas.drawText("Вы", x+18, y+7, detailPaint)
-        }
+    fun update(location: Location) {
+        point = GeoPoint(location.latitude, location.longitude)
+        bearing = if (location.hasBearing()) location.bearing else 0f
     }
 
-    private fun drawPin(c: Canvas, x: Float, y: Float, color: Int, name: String, address: String, left: Boolean) {
-        markerPaint.color = color; c.drawCircle(x,y,13f,markerPaint)
-        val tx = if (left) x-4 else x+23
-        textPaint.textAlign = if (left) Paint.Align.RIGHT else Paint.Align.LEFT
-        detailPaint.textAlign = textPaint.textAlign
-        c.drawText(name, tx, y-13, textPaint)
-        c.drawText(address, tx, y+22, detailPaint)
-        textPaint.textAlign = Paint.Align.LEFT; detailPaint.textAlign = Paint.Align.LEFT
+    override fun draw(canvas: Canvas, mapView: MapView, shadow: Boolean) {
+        super.draw(canvas, mapView, shadow)
+        if (shadow) return
+        val current = point ?: return
+        val screen = Point()
+        mapView.projection.toPixels(current, screen)
+        canvas.save()
+        canvas.rotate(bearing, screen.x.toFloat(), screen.y.toFloat())
+        val arrow = Path().apply {
+            moveTo(screen.x.toFloat(), screen.y - 25f)
+            lineTo(screen.x - 16f, screen.y + 17f)
+            lineTo(screen.x.toFloat(), screen.y + 10f)
+            lineTo(screen.x + 16f, screen.y + 17f)
+            close()
+        }
+        canvas.drawPath(arrow, paint)
+        canvas.drawPath(arrow, outline)
+        canvas.restore()
     }
 }
